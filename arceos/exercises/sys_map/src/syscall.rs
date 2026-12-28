@@ -7,6 +7,8 @@ use axerrno::LinuxError;
 use axtask::current;
 use axtask::TaskExtRef;
 use axhal::paging::MappingFlags;
+use axhal::mem::{VirtAddr, PAGE_SIZE_4K};
+use memory_addr::VirtAddrRange;
 use arceos_posix_api as api;
 
 const SYS_IOCTL: usize = 29;
@@ -140,7 +142,48 @@ fn sys_mmap(
     fd: i32,
     _offset: isize,
 ) -> isize {
-    unimplemented!("no sys_mmap!");
+    use axhal::mem::MemoryAddr;
+
+    if length == 0 {
+        return -(LinuxError::EINVAL.code() as isize);
+    }
+    let map_size = (length + PAGE_SIZE_4K - 1) & !(PAGE_SIZE_4K - 1);
+    let map_flags = MappingFlags::from(MmapProt::from_bits_truncate(prot));
+    let flags = MmapFlags::from_bits_truncate(flags);
+
+    let task = current();
+    let aspace = task.task_ext().aspace.clone();
+    let mut aspace = aspace.lock();
+
+    let hint = if addr.is_null() {
+        VirtAddr::from_usize(0x1000)
+    } else {
+        VirtAddr::from_usize(addr as usize)
+    };
+    let limit = VirtAddrRange::from_start_size(aspace.base(), aspace.size());
+    let vaddr = match aspace.find_free_area(hint, map_size, limit) {
+        Some(vaddr) => vaddr,
+        None => return -(LinuxError::ENOMEM.code() as isize),
+    };
+    if aspace.map_alloc(vaddr, map_size, map_flags, true).is_err() {
+        return -(LinuxError::ENOMEM.code() as isize);
+    }
+
+    if flags.contains(MmapFlags::MAP_ANONYMOUS) {
+        return vaddr.as_usize() as isize;
+    }
+
+    let mut buf = alloc::vec![0u8; map_size];
+    let read_len = unsafe { api::sys_read(fd, buf.as_mut_ptr() as _, map_size) };
+    if read_len < 0 {
+        aspace.unmap(vaddr, map_size).ok();
+        return read_len as isize;
+    }
+    if aspace.write(vaddr, &buf[..read_len as usize]).is_err() {
+        aspace.unmap(vaddr, map_size).ok();
+        return -(LinuxError::EIO.code() as isize);
+    }
+    vaddr.as_usize() as isize
 }
 
 fn sys_openat(dfd: c_int, fname: *const c_char, flags: c_int, mode: api::ctypes::mode_t) -> isize {

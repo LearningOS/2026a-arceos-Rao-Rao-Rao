@@ -165,7 +165,54 @@ impl VfsNodeOps for DirNode {
         }
     }
 
+    fn rename(&self, src_path: &str, dst_path: &str) -> VfsResult {
+        let src = src_path.trim_matches('/');
+        let dst = dst_path.trim_matches('/');
+        let (src_parent_path, src_name) = split_parent(src);
+        let (dst_parent_path, dst_name) = split_parent(dst);
+        if matches!(src_name, "" | "." | "..") || matches!(dst_name, "" | "." | "..") {
+            return Err(VfsError::InvalidInput);
+        }
+
+        let root = self.this.upgrade().ok_or(VfsError::NotFound)?;
+        let src_parent_node = if src_parent_path.is_empty() {
+            root.clone() as VfsNodeRef
+        } else {
+            root.clone().lookup(src_parent_path)?
+        };
+        let dst_parent_node = if dst_parent_path.is_empty() {
+            root.clone() as VfsNodeRef
+        } else {
+            root.clone().lookup(dst_parent_path)?
+        };
+        if !Arc::ptr_eq(&src_parent_node, &dst_parent_node) {
+            return Err(VfsError::Unsupported);
+        }
+        let dir = src_parent_node
+            .as_any()
+            .downcast_ref::<DirNode>()
+            .ok_or(VfsError::NotADirectory)?;
+        let mut children = dir.children.write();
+        if src_name == dst_name {
+            return if children.contains_key(src_name) {
+                Ok(())
+            } else {
+                Err(VfsError::NotFound)
+            };
+        }
+        let node = children.remove(src_name).ok_or(VfsError::NotFound)?;
+        children.insert(String::from(dst_name), node);
+        Ok(())
+    }
+
     axfs_vfs::impl_vfs_dir_default! {}
+}
+
+fn split_parent(path: &str) -> (&str, &str) {
+    match path.rsplit_once('/') {
+        Some((parent, name)) => (parent, name),
+        None => ("", path),
+    }
 }
 
 fn split_path(path: &str) -> (&str, Option<&str>) {

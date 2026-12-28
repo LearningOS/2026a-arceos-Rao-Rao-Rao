@@ -133,13 +133,38 @@ impl VfsNodeOps for RootDirectory {
     }
 
     fn rename(&self, src_path: &str, dst_path: &str) -> VfsResult {
-        self.lookup_mounted_fs(src_path, |fs, rest_path| {
-            if rest_path.is_empty() {
-                ax_err!(PermissionDenied) // cannot rename mount points
-            } else {
-                fs.root_dir().rename(rest_path, dst_path)
+        let (src_fs, src_rest) = self.split_mounted(src_path);
+        let (dst_fs, dst_rest) = self.split_mounted(dst_path);
+        if src_rest.trim_matches('/').is_empty() || dst_rest.trim_matches('/').is_empty() {
+            ax_err!(PermissionDenied) // cannot rename mount points
+        } else if !Arc::ptr_eq(&src_fs, &dst_fs) {
+            ax_err!(InvalidInput)
+        } else {
+            src_fs.root_dir().rename(src_rest, dst_rest)
+        }
+    }
+}
+
+impl RootDirectory {
+    fn split_mounted<'a>(&self, path: &'a str) -> (Arc<dyn VfsOps>, &'a str) {
+        let path = path.trim_matches('/');
+        let mut idx = None;
+        let mut max_len = 0;
+        for (i, mp) in self.mounts.iter().enumerate() {
+            let prefix = &mp.path[1..];
+            if path.starts_with(prefix)
+                && (path.len() == prefix.len() || path.as_bytes()[prefix.len()] == b'/')
+                && prefix.len() > max_len
+            {
+                max_len = prefix.len();
+                idx = Some(i);
             }
-        })
+        }
+        if let Some(i) = idx {
+            (self.mounts[i].fs.clone(), &path[max_len..])
+        } else {
+            (self.main_fs.clone(), path)
+        }
     }
 }
 
